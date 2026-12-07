@@ -1,6 +1,11 @@
 // ============================================================
-// 木材腐朽菌 絞り込みPoC  v0.8
+// 木材腐朽菌 絞り込みPoC  v0.8.1
 // 方式A':GAS経由でGemini(gemini-2.5-flash)を呼ぶオンライン版
+//
+// v0.8 → v0.8.1 の変更点(バグ修正):
+//   ・混雑(503)の再試行中に通信が切れると「Load failed」で止まっていた。
+//     通信切れ(fetch自体の失敗)も混雑と同様に自動再試行の対象にした。
+//   ・最後まで失敗したときの文言を「混雑か通信切れ」と分かるものにした。
 //
 // v0.7 → v0.8 の変更点(IndexedDB + GAS同期・記録タブ追加):
 //   ①端末内保存(IndexedDB): 記録をブラウザのIndexedDBに永続保存。
@@ -896,12 +901,20 @@ kagi(見分けの鍵)について:判定が「保留」、または上位2候補
         ? GAS_URL + "?token=" + encodeURIComponent(RELAY_TOKEN)
         : GAS_URL;
       // 中継POSTの共通処理。HTTPエラーは httpStatus、本文は json で返す。
+      // 通信自体が失敗した場合(iPhoneのSafariでは「Load failed」)は例外を投げず
+      // netError で返し、混雑と同じく再試行できるようにする。
+      // GAS側のエラー画面はCORSヘッダーが無く、ブラウザからは通信切れに見えるため。
       const postRelay = async (body) => {
-        const res = await fetch(relayUrl, {
-          method: "POST",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify(body),
-        });
+        let res;
+        try {
+          res = await fetch(relayUrl, {
+            method: "POST",
+            headers: { "Content-Type": "text/plain;charset=utf-8" },
+            body: JSON.stringify(body),
+          });
+        } catch (e) {
+          return { netError: e?.message || "通信エラー" };
+        }
         if (!res.ok) {
           return { httpStatus: res.status, text: await res.text().catch(() => "") };
         }
@@ -921,13 +934,19 @@ kagi(見分けの鍵)について:判定が「保留」、または上位2候補
       // 少し待てば通ることが多い。利用者に押し直させず、自動で間隔を空けて再試行する。
       const busyBody = badArg ? { contents: [{ parts }], generationConfig: genConfigBase } : geminiBody;
       const waits = [2000, 5000, 9000];
-      for (let i = 0; i < waits.length && isBusyResponse(r); i++) {
-        setNotice(`Gemini側が混雑しています。${Math.round(waits[i] / 1000)}秒待って再試行します…(${i + 1}/${waits.length})`);
+      // 通信切れ(netError)も同じ間隔で再試行する。
+      for (let i = 0; i < waits.length && (isBusyResponse(r) || r.netError); i++) {
+        const why = r.netError ? "通信が切れました" : "Gemini側が混雑しています";
+        setNotice(`${why}。${Math.round(waits[i] / 1000)}秒待って再試行します…(${i + 1}/${waits.length})`);
         await sleep(waits[i]);
         r = await postRelay(busyBody);
       }
       setNotice("");
 
+      if (r.netError) {
+        setError(`通信に失敗しました(${r.netError})。Gemini側の混雑か電波の途切れの可能性があります。数分おいてから、もう一度「候補を絞る」を押してください。`);
+        return;
+      }
       if (r.httpStatus) {
         setError(`中継サーバー(GAS)からHTTP ${r.httpStatus} が返りました。${String(r.text || "").slice(0, 200)}`);
         return;
@@ -1125,7 +1144,7 @@ kagi(見分けの鍵)について:判定が「保留」、または上位2候補
 
         <header style={{ borderBottom: `2px solid ${C.ink}`, paddingBottom: 12, marginBottom: 16 }}>
           <div style={{ fontFamily: "ui-monospace, monospace", fontSize: 12, color: C.rust, letterSpacing: 1 }}>
-            WOOD-DECAY FUNGI · 絞り込みPoC v0.8 · 収録65種
+            WOOD-DECAY FUNGI · 絞り込みPoC v0.8.1 · 収録65種
           </div>
           <h1 style={{ fontFamily: "Georgia, serif", fontSize: 26, margin: "4px 0 2px", fontWeight: 700 }}>
             木材腐朽菌 同定アシスト
